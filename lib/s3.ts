@@ -59,12 +59,15 @@ function getOptionalS3Config(): S3Config | null {
   const accessKeyId =
     (process.env.S3_ACCESS_KEY_ID || process.env.S3_ACCESS_KEY || "").trim();
   const secretAccessKey = (process.env.S3_SECRET_ACCESS_KEY || "").trim();
+
   if (!bucket) {
     return null;
   }
+
   const publicBaseUrl = trimTrailingSlash(
     process.env.S3_PUBLIC_BASE_URL || `${endpoint}/${bucket}`
   );
+
   return {
     endpoint,
     region,
@@ -84,7 +87,11 @@ function getS3Config(): S3Config {
 }
 
 export function hashPublicKey(publicKey: string) {
-  return crypto.createHash("sha256").update(String(publicKey || "")).digest("hex").slice(0, 24);
+  return crypto
+    .createHash("sha256")
+    .update(String(publicKey || ""))
+    .digest("hex")
+    .slice(0, 24);
 }
 
 function getExtensionFromContentType(contentType: string) {
@@ -130,11 +137,14 @@ function makePreviewObjectKey(params: {
     .update(params.photoKey)
     .digest("hex")
     .slice(0, 20);
+
   const extension =
     getExtensionFromContentType(params.contentType) ||
     getExtensionFromFileName(params.fileName) ||
     ".jpg";
+
   const stem = sanitizeFileStem(params.fileName).slice(0, 48);
+
   return `links/${publicKeyHash}/previews/${photoHash}-${stem}${extension}`;
 }
 
@@ -153,10 +163,12 @@ export function isS3PublicUrl(value: string) {
     const url = new URL(value);
     const config = getOptionalS3Config();
     if (!config) return false;
+
     const base = new URL(config.publicBaseUrl);
     if (url.origin === base.origin && url.pathname.startsWith(base.pathname)) {
       return true;
     }
+
     return false;
   } catch {
     return false;
@@ -171,12 +183,21 @@ async function putObjectToS3(params: {
 }) {
   const config = getS3Config();
   const endpointUrl = new URL(config.endpoint);
-  const bodyBuffer = typeof params.body === "string" ? Buffer.from(params.body, "utf8") : params.body;
+
+  const bodyBuffer =
+    typeof params.body === "string"
+      ? Buffer.from(params.body, "utf8")
+      : params.body;
+
   const payloadHash = sha256Hex(bodyBuffer);
   const now = new Date();
-  const amzDate = now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+  const amzDate = now
+    .toISOString()
+    .replace(/[-:]/g, "")
+    .replace(/\.\d{3}Z$/, "Z");
   const dateStamp = amzDate.slice(0, 8);
   const canonicalUri = getCanonicalUri(config.bucket, params.key);
+
   const canonicalHeadersMap = new Map<string, string>([
     ["host", endpointUrl.host],
     ["x-amz-acl", "public-read"],
@@ -184,14 +205,17 @@ async function putObjectToS3(params: {
     ["x-amz-date", amzDate],
     ["content-type", params.contentType],
   ]);
+
   if (params.cacheControl) {
     canonicalHeadersMap.set("cache-control", params.cacheControl);
   }
+
   const sortedHeaderNames = Array.from(canonicalHeadersMap.keys()).sort();
   const canonicalHeaders = sortedHeaderNames
     .map((name) => `${name}:${canonicalHeadersMap.get(name) || ""}`)
     .join("\n");
   const signedHeaders = sortedHeaderNames.join(";");
+
   const canonicalRequest = [
     "PUT",
     canonicalUri,
@@ -200,6 +224,7 @@ async function putObjectToS3(params: {
     signedHeaders,
     payloadHash,
   ].join("\n");
+
   const credentialScope = `${dateStamp}/${config.region}/s3/aws4_request`;
   const stringToSign = [
     "AWS4-HMAC-SHA256",
@@ -207,20 +232,25 @@ async function putObjectToS3(params: {
     credentialScope,
     sha256Hex(canonicalRequest),
   ].join("\n");
+
   const kDate = hmac(`AWS4${config.secretAccessKey}`, dateStamp);
   const kRegion = hmac(kDate, config.region);
   const kService = hmac(kRegion, "s3");
   const kSigning = hmac(kService, "aws4_request");
+
   const signature = crypto
     .createHmac("sha256", kSigning)
     .update(stringToSign, "utf8")
     .digest("hex");
+
   const authorization = [
     `AWS4-HMAC-SHA256 Credential=${config.accessKeyId}/${credentialScope}`,
     `SignedHeaders=${signedHeaders}`,
     `Signature=${signature}`,
   ].join(", ");
+
   const uploadUrl = `${config.endpoint}${canonicalUri}`;
+
   const response = await fetch(uploadUrl, {
     method: "PUT",
     headers: {
@@ -231,9 +261,10 @@ async function putObjectToS3(params: {
       "Content-Type": params.contentType,
       ...(params.cacheControl ? { "Cache-Control": params.cacheControl } : {}),
     },
-    body: bodyBuffer,
+    body: new Uint8Array(bodyBuffer),
     cache: "no-store",
   });
+
   if (!response.ok) {
     const errorText = await response.text().catch(() => "");
     throw new Error(
@@ -251,23 +282,30 @@ export async function uploadPreviewToS3(params: {
   cacheControl?: string;
 }) {
   const key = makePreviewObjectKey(params);
+
   await putObjectToS3({
     key,
     body: params.body,
     contentType: params.contentType,
     cacheControl: params.cacheControl,
   });
+
   return getPublicObjectUrl(key);
 }
 
-export async function uploadManifestToS3(publicKey: string, manifest: PreviewManifest) {
+export async function uploadManifestToS3(
+  publicKey: string,
+  manifest: PreviewManifest
+) {
   const key = makeManifestObjectKey(publicKey);
+
   await putObjectToS3({
     key,
     body: JSON.stringify(manifest, null, 2),
     contentType: "application/json; charset=utf-8",
     cacheControl: "no-store",
   });
+
   return getPublicObjectUrl(key);
 }
 
@@ -277,16 +315,23 @@ export async function readPreviewManifest(publicKey: string) {
     if (!config) {
       return null;
     }
-    const response = await fetch(`${config.publicBaseUrl}/${encodeObjectKey(makeManifestObjectKey(publicKey))}`, {
-      cache: "no-store",
-    });
+
+    const response = await fetch(
+      `${config.publicBaseUrl}/${encodeObjectKey(makeManifestObjectKey(publicKey))}`,
+      {
+        cache: "no-store",
+      }
+    );
+
     if (!response.ok) {
       return null;
     }
+
     const json = (await response.json()) as PreviewManifest;
     if (!json || !Array.isArray(json.photos)) {
       return null;
     }
+
     return json;
   } catch {
     return null;
