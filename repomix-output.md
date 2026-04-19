@@ -15466,74 +15466,178 @@ async function handleExportPersonalExcel() {
       name: string;
       path: string;
     };
-    type SelectionRow = {
+    type ExportSelectionRow = {
+      id?: string | null;
       scope_key: string | null;
       layout_key: string | null;
       slot_key: string | null;
       photo_name: string | null;
+      photo_src?: string | null;
+      photo_full_src?: string | null;
     };
-    type OrderRow = {
+    type ExportOrderRow = {
       scope_key: string | null;
       layout_key: string | null;
       slot_key: string | null;
     };
-    type PersonalLayout = {
-      key: string;
-      title: string;
-      slots: string[];
+    type ExportVariantRow = {
+      scope_key: string | null;
+      layout_key: string | null;
+      photo_name: string | null;
     };
-    const PERSONAL_LAYOUTS: PersonalLayout[] = [
-      { key: "cover", title: "Обложка", slots: ["cover-back", "cover-front"] },
-      { key: "vignette", title: "Виньетка", slots: ["vignette-main"] },
-      { key: "personal-main", title: "1-й разворот", slots: ["left-top", "left-bottom", "right-main"] },
-      { key: "extra-1", title: "2-й разворот", slots: ["left-top", "left-bottom", "right-main"] },
-      { key: "extra-2", title: "3-й разворот", slots: ["left-top", "left-bottom", "right-main"] },
-      { key: "extra-3", title: "4-й разворот", slots: ["left-top", "left-bottom", "right-main"] },
-      { key: "extra-4", title: "5-й разворот", slots: ["left-top", "left-bottom", "right-main"] },
-      { key: "extra-5", title: "6-й разворот", slots: ["left-top", "left-bottom", "right-main"] },
-    ];
-    function extractLastFourDigits(fileName: string | null) {
-      const safeName = String(fileName || "").replace(/\.[^.]+$/, "");
-      const match = safeName.match(/(\d{4})(?!.*\d)/);
-      return match ? match[1] : "";
+    type LayoutVariant =
+      | "grid-4h"
+      | "2h-1v"
+      | "3v-1h"
+      | "2v"
+      | "1h-full"
+      | "2h-4v"
+      | "q1-1v"
+      | "q1-2v"
+      | "q2-1v-full"
+      | "q2-2v"
+      | "q2-1h-top-2v-bottom"
+      | "q3-1v-right-1h-left-bottom"
+      | "q3-2h-2v-left-bottom"
+      | "q3-3v"
+      | "cover-back-v"
+      | "cover-back-2h"
+      | "vignette";
+    const GROUP_SCOPE_TYPE = "group";
+    const GROUP_ORDER_SCOPE_TYPE = "group_order";
+    const GROUP_VARIANT_SCOPE_TYPE = "group_variant";
+    const PRINT_20X30_SCOPE_TYPE = "group_print_20x30";
+    const COVER_LAYOUT_KEY = "cover-layout";
+    const VIGNETTE_LAYOUT_KEY = "vignette-layout";
+    function normalizeLayoutVariant(value: string | null | undefined): LayoutVariant {
+      if (value === "2h-1v") return value;
+      if (value === "3v-1h") return value;
+      if (value === "2v") return value;
+      if (value === "1h-full") return value;
+      if (value === "2h-4v") return value;
+      if (value === "q1-1v") return value;
+      if (value === "q1-2v") return value;
+      if (value === "q2-1v-full") return value;
+      if (value === "q2-2v") return value;
+      if (value === "q2-1h-top-2v-bottom") return value;
+      if (value === "q3-1v-right-1h-left-bottom") return value;
+      if (value === "q3-2h-2v-left-bottom") return value;
+      if (value === "q3-3v") return value;
+      if (value === "cover-back-v") return value;
+      if (value === "cover-back-2h") return value;
+      if (value === "vignette") return value;
+      return "2h-1v";
+    }
+    function uniqueStrings(values: string[]) {
+      return Array.from(new Set(values.filter(Boolean)));
     }
     function getFolderDisplayName(path: string) {
       const parts = String(path || "").split("/").filter(Boolean);
       return parts[parts.length - 1] || "Ребёнок";
     }
-    function uniqueStrings(values: string[]) {
-      return Array.from(new Set(values.filter(Boolean)));
+    function getSpreadOrderNumber(layoutKey: string) {
+      const groupMatch = String(layoutKey || "").match(/^group-layout-(\d+)$/);
+      if (groupMatch) return Number(groupMatch[1]) || 0;
+      if (layoutKey === "personal-main") return 1;
+      const extraMatch = String(layoutKey || "").match(/^extra-(\d+)$/);
+      if (extraMatch) return (Number(extraMatch[1]) || 0) + 1;
+      return 0;
     }
-    function applyLayoutOrder(layouts: PersonalLayout[], orderRows: OrderRow[]) {
-      const layoutMap = new Map(layouts.map((layout) => [layout.key, layout]));
-      const orderedKeys = [
-        ...orderRows
-          .sort((a, b) => String(a.slot_key || "").localeCompare(String(b.slot_key || "")))
-          .map((row) => row.layout_key || "")
-          .filter((key) => layoutMap.has(key)),
-        ...layouts
-          .map((layout) => layout.key)
-          .filter((key) => !orderRows.some((row) => row.layout_key === key)),
-      ];
-      return orderedKeys
-        .map((key) => layoutMap.get(key) || null)
-        .filter((layout): layout is PersonalLayout => Boolean(layout));
+    function isSpreadLayoutKey(layoutKey: string) {
+      return getSpreadOrderNumber(layoutKey) > 0;
     }
-    const [foldersResponse, selectionsResponse, orderResponse] = await Promise.all([
+    function createQuarterSlotKeys(quarterCount: number): string[] {
+      if (quarterCount <= 0) return [];
+      if (quarterCount === 1) return ["slot-4"];
+      if (quarterCount === 2) return ["slot-2", "slot-4"];
+      if (quarterCount === 3) return ["slot-2", "slot-3", "slot-4"];
+      return ["slot-1", "slot-2", "slot-3", "slot-4"];
+    }
+    function createSpreadSlotKeys(variant: LayoutVariant): string[] {
+      if (variant === "q1-1v") return ["slot-1"];
+      if (variant === "q1-2v") return ["slot-1", "slot-2"];
+      if (variant === "q2-1v-full") return ["slot-1"];
+      if (variant === "q2-2v") return ["slot-1", "slot-2"];
+      if (variant === "q2-1h-top-2v-bottom") return ["slot-1", "slot-2", "slot-3"];
+      if (variant === "q3-1v-right-1h-left-bottom") return ["slot-1", "slot-2"];
+      if (variant === "q3-2h-2v-left-bottom") return ["slot-1", "slot-2", "slot-3", "slot-4"];
+      if (variant === "q3-3v") return ["slot-1", "slot-2", "slot-3"];
+      if (variant === "2h-1v") return ["slot-1", "slot-2", "slot-3"];
+      if (variant === "3v-1h") return ["slot-1", "slot-2", "slot-3", "slot-4"];
+      if (variant === "2v") return ["slot-1", "slot-2"];
+      if (variant === "1h-full") return ["slot-1"];
+      if (variant === "2h-4v") return ["slot-1", "slot-2", "slot-3", "slot-4", "slot-5", "slot-6"];
+      if (variant === "grid-4h") return createQuarterSlotKeys(4);
+      return ["slot-1", "slot-2", "slot-3"];
+    }
+    function createCoverSlotKeys(variant: LayoutVariant): string[] {
+      if (variant === "cover-back-2h") {
+        return ["cover-back-top", "cover-back-bottom", "cover-front"];
+      }
+      return ["cover-back", "cover-front"];
+    }
+    function applySpreadLayoutOrder(
+      spreadLayoutKeys: string[],
+      folderOrderRows: ExportOrderRow[]
+    ) {
+      const spreadSet = new Set(spreadLayoutKeys);
+      const orderedFromRows = folderOrderRows
+        .slice()
+        .sort((a, b) => String(a.slot_key || "").localeCompare(String(b.slot_key || "")))
+        .map((row) => row.layout_key || "")
+        .filter((key) => spreadSet.has(key));
+      return uniqueStrings([
+        ...orderedFromRows,
+        ...spreadLayoutKeys.sort((a, b) => getSpreadOrderNumber(a) - getSpreadOrderNumber(b)),
+      ]);
+    }
+    function extractPhotoLabel(fileName: string | null) {
+      const digits = extractLastFourDigits(fileName);
+      if (digits) return digits;
+      return String(fileName || "").replace(/\.[^.]+$/, "").trim();
+    }
+    function formatPrintPhotos(rows: ExportSelectionRow[]) {
+      const grouped = new Map<string, number>();
+      for (const row of rows) {
+        const label = extractPhotoLabel(row.photo_name);
+        if (!label) continue;
+        grouped.set(label, (grouped.get(label) || 0) + 1);
+      }
+      return Array.from(grouped.entries())
+        .map(([label, count]) => (count > 1 ? `${label} (${count} шт)` : label))
+        .join(", ");
+    }
+    const [
+      foldersResponse,
+      selectionsResponse,
+      orderResponse,
+      variantResponse,
+      printResponse,
+    ] = await Promise.all([
       fetch(
         `/api/yandex-browser?mode=list-folders&publicKey=${encodeURIComponent(project.personal_photos_link)}`,
         { cache: "no-store" }
       ),
       supabase
         .from("layout_selections")
-        .select("scope_key, layout_key, slot_key, photo_name")
+        .select("scope_key, layout_key, slot_key, photo_name, photo_src, photo_full_src")
         .eq("project_id", project.id)
-        .eq("scope_type", "personal"),
+        .eq("scope_type", GROUP_SCOPE_TYPE),
       supabase
         .from("layout_selections")
         .select("scope_key, layout_key, slot_key")
         .eq("project_id", project.id)
-        .eq("scope_type", "personal_order"),
+        .eq("scope_type", GROUP_ORDER_SCOPE_TYPE),
+      supabase
+        .from("layout_selections")
+        .select("scope_key, layout_key, photo_name")
+        .eq("project_id", project.id)
+        .eq("scope_type", GROUP_VARIANT_SCOPE_TYPE),
+      supabase
+        .from("layout_selections")
+        .select("scope_key, layout_key, slot_key, photo_name, photo_src, photo_full_src")
+        .eq("project_id", project.id)
+        .eq("scope_type", PRINT_20X30_SCOPE_TYPE),
     ]);
     let foldersFromDisk: FolderItem[] = [];
     if (foldersResponse.ok) {
@@ -15546,23 +15650,31 @@ async function handleExportPersonalExcel() {
     if (orderResponse.error) {
       throw new Error("Не удалось загрузить порядок личных разворотов");
     }
+    if (variantResponse.error) {
+      throw new Error("Не удалось загрузить комбинации личных разворотов");
+    }
+    if (printResponse.error) {
+      throw new Error("Не удалось загрузить фото на печать 20х30");
+    }
     const selections = Array.isArray(selectionsResponse.data)
-      ? (selectionsResponse.data as SelectionRow[])
+      ? (selectionsResponse.data as ExportSelectionRow[])
       : [];
     const orderRows = Array.isArray(orderResponse.data)
-      ? (orderResponse.data as OrderRow[])
+      ? (orderResponse.data as ExportOrderRow[])
       : [];
-    const scopeKeysFromSelections = selections
-      .map((row) => row.scope_key || "")
-      .filter(Boolean);
-    const scopeKeysFromOrder = orderRows
-      .map((row) => row.scope_key || "")
-      .filter(Boolean);
+    const variantRows = Array.isArray(variantResponse.data)
+      ? (variantResponse.data as ExportVariantRow[])
+      : [];
+    const printRows = Array.isArray(printResponse.data)
+      ? (printResponse.data as ExportSelectionRow[])
+      : [];
     const allScopeKeys = uniqueStrings([
       ...foldersFromDisk.map((folder) => folder.path),
-      ...scopeKeysFromSelections,
-      ...scopeKeysFromOrder,
-    ]);
+      ...selections.map((row) => row.scope_key || ""),
+      ...orderRows.map((row) => row.scope_key || ""),
+      ...variantRows.map((row) => row.scope_key || ""),
+      ...printRows.map((row) => row.scope_key || ""),
+    ]).filter((scopeKey) => scopeKey !== "main");
     const folderMap = new Map<string, FolderItem>();
     for (const folder of foldersFromDisk) {
       folderMap.set(folder.path, folder);
@@ -15589,8 +15701,7 @@ async function handleExportPersonalExcel() {
       8.0,
       13.0,
       8.8,
-      13.5,
-      13.0, 13.0, 13.0, 13.0,
+      18.0,
       13.0, 13.0, 13.0, 13.0,
       13.0, 13.0, 13.0, 13.0,
       13.0, 13.0, 13.0, 13.0,
@@ -15611,18 +15722,16 @@ async function handleExportPersonalExcel() {
     worksheet.mergeCells("O1:R1");
     worksheet.mergeCells("S1:V1");
     worksheet.mergeCells("W1:Z1");
-    worksheet.mergeCells("AA1:AD1");
     worksheet.getCell("A1").value = "Фамилия Имя";
     worksheet.getCell("B1").value = "Обложка";
     worksheet.getCell("C1").value = "Задняя обложка";
     worksheet.getCell("E1").value = "Виньетка";
     worksheet.getCell("F1").value = "Фото 20х30 см";
-    worksheet.getCell("G1").value = "1-й разворот 1";
+    worksheet.getCell("G1").value = "1-й разворот";
     worksheet.getCell("K1").value = "2-й разворот";
     worksheet.getCell("O1").value = "3-й разворот";
     worksheet.getCell("S1").value = "4-й разворот";
     worksheet.getCell("W1").value = "5-й разворот";
-    worksheet.getCell("AA1").value = "6-й разворот";
     worksheet.getCell("C2").value = "Фото 1";
     worksheet.getCell("D2").value = "Фото 2";
     worksheet.getCell("G2").value = "Фото 1";
@@ -15645,10 +15754,6 @@ async function handleExportPersonalExcel() {
     worksheet.getCell("X2").value = "Фото 2";
     worksheet.getCell("Y2").value = "Фото 3";
     worksheet.getCell("Z2").value = "Фото 4";
-    worksheet.getCell("AA2").value = "Фото 1";
-    worksheet.getCell("AB2").value = "Фото 2";
-    worksheet.getCell("AC2").value = "Фото 3";
-    worksheet.getCell("AD2").value = "Фото 4";
     const thinBorder = {
       top: { style: "thin" as const, color: { argb: "FF808080" } },
       left: { style: "thin" as const, color: { argb: "FF808080" } },
@@ -15661,13 +15766,14 @@ async function handleExportPersonalExcel() {
       fgColor: { argb: "FFD9E2F3" },
     };
     for (let row = 1; row <= 2; row += 1) {
-      for (let col = 1; col <= 30; col += 1) {
+      for (let col = 1; col <= 26; col += 1) {
         const cell = worksheet.getCell(row, col);
         cell.border = thinBorder;
         cell.fill = headerFill;
         cell.alignment = {
           horizontal: "center",
           vertical: "middle",
+          wrapText: true,
         };
         cell.font = {
           name: "Calibri",
@@ -15688,37 +15794,83 @@ async function handleExportPersonalExcel() {
         const folderOrderRows = orderRows.filter(
           (row) => (row.scope_key || "") === folder.path
         );
-        const orderedLayouts = applyLayoutOrder(PERSONAL_LAYOUTS, folderOrderRows);
-        const orderedSpreadLayouts = orderedLayouts.filter(
-          (layout) => layout.key !== "cover" && layout.key !== "vignette"
+        const folderVariantRows = variantRows.filter(
+          (row) => (row.scope_key || "") === folder.path
         );
+        const folderPrintRows = printRows.filter(
+          (row) => (row.scope_key || "") === folder.path
+        );
+        const variantMap = new Map<string, LayoutVariant>();
+        for (const row of folderVariantRows) {
+          const layoutKey = row.layout_key || "";
+          if (!layoutKey) continue;
+          variantMap.set(layoutKey, normalizeLayoutVariant(row.photo_name));
+        }
         const photoBySlot = new Map<string, string>();
         for (const row of folderSelections) {
+          const layoutKey = row.layout_key || "";
+          const slotKey = row.slot_key || "";
+          if (!layoutKey || !slotKey) continue;
           photoBySlot.set(
-            `${row.layout_key || ""}__${row.slot_key || ""}`,
-            extractLastFourDigits(row.photo_name)
+            `${layoutKey}__${slotKey}`,
+            extractPhotoLabel(row.photo_name)
           );
         }
-        const rowValues = new Array(30).fill("");
+        const spreadLayoutKeys = uniqueStrings([
+          ...folderSelections.map((row) => row.layout_key || "").filter(isSpreadLayoutKey),
+          ...folderOrderRows.map((row) => row.layout_key || "").filter(isSpreadLayoutKey),
+          ...folderVariantRows.map((row) => row.layout_key || "").filter(isSpreadLayoutKey),
+        ]);
+        const orderedSpreadLayoutKeys = applySpreadLayoutOrder(
+          spreadLayoutKeys,
+          folderOrderRows
+        );
+        const rowValues = new Array(26).fill("");
         rowValues[0] = folder.name;
-        rowValues[1] = photoBySlot.get("cover__cover-front") || "";
-        rowValues[2] = photoBySlot.get("cover__cover-back") || "";
-        rowValues[3] = "";
-        rowValues[4] = photoBySlot.get("vignette__vignette-main") || "";
-        rowValues[5] = "";
-        orderedSpreadLayouts.slice(0, 6).forEach((layout, index) => {
+        rowValues[1] =
+          photoBySlot.get(`${COVER_LAYOUT_KEY}__cover-front`) ||
+          photoBySlot.get("cover__cover-front") ||
+          "";
+        const coverVariant = variantMap.get(COVER_LAYOUT_KEY) || "cover-back-v";
+        const coverSlotKeys = createCoverSlotKeys(coverVariant);
+        if (coverSlotKeys.includes("cover-back-top") || coverSlotKeys.includes("cover-back-bottom")) {
+          rowValues[2] =
+            photoBySlot.get(`${COVER_LAYOUT_KEY}__cover-back-top`) ||
+            photoBySlot.get("cover__cover-back-top") ||
+            "";
+          rowValues[3] =
+            photoBySlot.get(`${COVER_LAYOUT_KEY}__cover-back-bottom`) ||
+            photoBySlot.get("cover__cover-back-bottom") ||
+            "";
+        } else {
+          rowValues[2] =
+            photoBySlot.get(`${COVER_LAYOUT_KEY}__cover-back`) ||
+            photoBySlot.get("cover__cover-back") ||
+            "";
+          rowValues[3] = "";
+        }
+        rowValues[4] =
+          photoBySlot.get(`${VIGNETTE_LAYOUT_KEY}__vignette-main`) ||
+          photoBySlot.get("vignette__vignette-main") ||
+          "";
+        rowValues[5] = formatPrintPhotos(folderPrintRows);
+        orderedSpreadLayoutKeys.slice(0, 5).forEach((layoutKey, index) => {
+          const variant = variantMap.get(layoutKey) || "2h-1v";
+          const slotKeys =
+            layoutKey === "personal-main" || /^extra-\d+$/.test(layoutKey)
+              ? ["left-top", "left-bottom", "right-main", "slot-4"]
+              : createSpreadSlotKeys(variant);
           const baseIndex = 6 + index * 4;
-          const numbers = layout.slots.map((slotKey) => {
-            return photoBySlot.get(`${layout.key}__${slotKey}`) || "";
-          });
-          rowValues[baseIndex] = numbers[0] || "";
-          rowValues[baseIndex + 1] = numbers[1] || "";
-          rowValues[baseIndex + 2] = numbers[2] || "";
-          rowValues[baseIndex + 3] = numbers[3] || "";
+          for (let slotIndex = 0; slotIndex < 4; slotIndex += 1) {
+            const slotKey = slotKeys[slotIndex];
+            rowValues[baseIndex + slotIndex] = slotKey
+              ? photoBySlot.get(`${layoutKey}__${slotKey}`) || ""
+              : "";
+          }
         });
         const row = worksheet.getRow(excelRow);
         row.values = rowValues;
-        for (let col = 1; col <= 30; col += 1) {
+        for (let col = 1; col <= 26; col += 1) {
           const cell = row.getCell(col);
           cell.border = thinBorder;
           cell.font = {
@@ -15728,7 +15880,11 @@ async function handleExportPersonalExcel() {
           cell.alignment =
             col === 1
               ? { horizontal: "left", vertical: "middle" as const }
-              : { horizontal: "center", vertical: "middle" as const };
+              : {
+                  horizontal: col === 6 ? "left" : "center",
+                  vertical: "middle" as const,
+                  wrapText: col === 6,
+                };
         }
         excelRow += 1;
       }
